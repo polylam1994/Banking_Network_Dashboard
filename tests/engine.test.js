@@ -1,0 +1,13 @@
+import test from "node:test";import assert from "node:assert/strict";import {metrics,graph,networkStats,debtRank,normalize,betweenness,classify} from "../site/engine.js";
+const nodes=["A","B","C"].map(name=>({name,region:"Europe",g20:true,gdp:null}));
+const g={nodes,edges:[[0,1,100],[2,1,50],[1,2,50]]};
+test("CON shared creditor and edge orientation",()=>{let m=metrics(g);assert.deepEqual(m.map(x=>x.conRaw),[1,0,1]);assert.deepEqual(m.map(x=>x.held),[0,150,50]);assert.deepEqual(m.map(x=>x.owed),[100,50,50]);assert.ok(m[1].prRaw>m[0].prRaw);assert.ok(Math.abs(m.reduce((s,x)=>s+x.prRaw,0)-1)<1e-10)});
+test("threshold gaps and constant normalization",()=>{assert.deepEqual(normalize([4,4]),[0,0]);assert.equal(classify(.1),"Balanced");assert.equal(classify(-.4),"Intermediate");assert.equal(classify(-.41),"Highly-Exposed Leader")});
+test("DebtRank propagation excludes seed loss",()=>{let r=debtRank(g,0,1,5);assert.equal(r.affected,3);assert.ok(Math.abs(r.score-5/6)<1e-10);assert.equal(r.rows.find(x=>x.name==="B").step,1);assert.equal(r.rows.find(x=>x.name==="C").step,2);assert.equal(debtRank(g,0,1,1).affected,1)});
+test("SCC statistics and density",()=>{let s=networkStats(g,metrics(g));assert.equal(s[2],.5);assert.equal(s[3],1);assert.equal(s[4],1);assert.equal(s[7],1)});
+test("betweenness directed chain",()=>{let chain={nodes,edges:[[0,1,10],[1,2,10]]};assert.deepEqual(betweenness(chain,metrics(chain)),[0,1,0])});
+test("scope before computation",()=>{assert.equal(graph({...g,available:true},"Africa").nodes.length,0);assert.throws(()=>graph({available:false}));});
+
+test("arbitrary Top N scopes and concentration",()=>{const p={...g,available:true};assert.equal(graph(p,"Top 1").nodes.length,1);assert.equal(graph(p,"Top 2").nodes.length,2);assert.equal(graph(p,"Top 99").nodes.length,3);assert.throws(()=>graph(p,"Top 0"));assert.throws(()=>graph(p,"Top 2.5"));const m=metrics(g),s1=networkStats(g,m,1),s2=networkStats(g,m,2);assert.equal(s1[7],.75);assert.equal(s2[7],1);assert.deepEqual(s1.slice(0,7),s2.slice(0,7));});
+
+test("worked CON/PageRank methodology example and weight sensitivity",()=>{const nodes=["A","B","C","X","Y"].map(name=>({name}));const base={nodes,edges:[[0,3,80],[0,4,20],[1,3,20],[1,4,80],[2,3,100]]};const changed={nodes,edges:[[0,3,20],[0,4,80],[1,3,20],[1,4,80],[2,3,100]]};let a=metrics(base),b=metrics(changed);assert.deepEqual(a.map(r=>r.conRaw),[3,3,2,0,0]);assert.deepEqual(a.map(r=>r.conRaw),b.map(r=>r.conRaw));assert.ok(Math.abs(a[3].prRaw-.357616)<1e-6);assert.ok(Math.abs(a[4].pr-.5)<1e-9);assert.ok(Math.abs(a.reduce((s,r)=>s+r.prRaw,0)-1)<1e-10);assert.ok(b[4].prRaw>b[3].prRaw);assert.equal(b[4].pr,1);});

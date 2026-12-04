@@ -1,0 +1,79 @@
+name: Validate historical data and snapshot
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'app.js'
+      - 'engine.js'
+      - 'force-network.js'
+      - 'index.html'
+      - 'style.css'
+      - 'data/**'
+      - 'tests/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'requirements.txt'
+      - '.github/workflows/deploy.yml'
+  workflow_dispatch:
+    inputs:
+      reacquire:
+        description: 'Re-download historical data for a separate QA snapshot (does not change live data)'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest discover -s tests -v
+      - run: npm test
+      - name: Verify duplicate application assets
+        run: |
+          for asset in index.html app.js engine.js force-network.js style.css; do
+            cmp "$asset" "site/$asset"
+          done
+      - name: Use checked-in historical data
+        run: cp -a data site/
+      - name: Optional independent historical re-acquisition
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.reacquire }}
+        run: python scripts/acquire.py
+      - name: Validate data
+        run: |
+          python - <<'PY'
+          import json, math
+          from pathlib import Path
+          d=json.loads(Path('site/data/network.json').read_text())
+          assert d['schema']==1 and len(d['periods'])==60
+          assert sum(p['available'] for p in d['periods'])==58
+          assert d['provenance']['positive_edge_observations']==sum(len(p.get('edges',[])) for p in d['periods'])
+          for p in d['periods']:
+              if not p['available']: continue
+              n=len(p['nodes'])
+              assert len({x['name'] for x in p['nodes']})==n
+              assert all(0<=a<n and 0<=b<n and a!=b and math.isfinite(v) and v>0 for a,b,v in p['edges'])
+              assert len({(a,b) for a,b,v in p['edges']})==len(p['edges'])
+          print('Validated historical observations:',d['provenance']['positive_edge_observations'])
+          PY
+      - run: npm install --no-save --package-lock=false playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - name: Test browser interactions
+        run: |
+          python -m http.server 8000 --directory site > /tmp/banking-http.log 2>&1 &
+          node tests/browser.mjs
+          cp dashboard-screenshot.png site/dashboard-screenshot.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-validation
+          path: |
+            site/data/provenance.json
+            site/dashboard-screenshot.png

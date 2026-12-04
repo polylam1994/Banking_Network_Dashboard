@@ -1,0 +1,53 @@
+name: Verify public dashboard
+on:
+  workflow_dispatch:
+  deployment_status:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.event_name == 'workflow_dispatch' || (github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'github-pages')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - name: Verify deployed application and exact real-data snapshot
+        env:
+          PAGE_URL: https://polylam1994.github.io/Banking_Network_Dashboard/
+        run: |
+          set -eu
+          assets="index.html app.js engine.js force-network.js style.css data/network.json data/provenance.json"
+          matched=0
+          for attempt in $(seq 1 90); do
+            matched=1
+            for asset in $assets; do
+              path="$asset"
+              if [ "$asset" = index.html ]; then path=""; fi
+              if ! curl -fsSL --max-time 15 -H 'Cache-Control: no-cache' "${PAGE_URL}${path}?check=${GITHUB_SHA}-${attempt}" -o /tmp/banking-asset || ! cmp -s "$asset" /tmp/banking-asset; then
+                echo "Attempt $attempt: $asset is not yet the expected version"
+                matched=0
+                break
+              fi
+            done
+            if [ "$matched" = 1 ]; then break; fi
+            sleep 5
+          done
+          if [ "$matched" != 1 ]; then echo "::error::Public Pages assets did not match the committed release"; exit 1; fi
+          echo "All seven public assets match the committed release byte for byte"
+          python - <<'PY'
+          import json
+          d=json.load(open('data/network.json'))
+          assert d['schema']==1
+          assert sum(p['available'] for p in d['periods'])==58
+          print('Published validated exposures:',d['provenance']['positive_edge_observations'])
+          PY
+      - run: npm install --no-save --package-lock=false playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - name: Exercise public HTTPS dashboard
+        env:
+          TEST_URL: https://polylam1994.github.io/Banking_Network_Dashboard/
+        run: node tests/browser.mjs
